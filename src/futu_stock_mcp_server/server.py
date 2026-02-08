@@ -80,7 +80,7 @@ from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 from typing import Dict, Any, List, Optional
 try:
-    from futu import OpenQuoteContext, OpenSecTradeContext, TrdMarket, SecurityFirm, RET_OK
+    from futu import OpenQuoteContext, OpenSecTradeContext, TrdMarket, SecurityFirm, RET_OK, Plate
 except ImportError as e:
     # In MCP mode, we should avoid printing to stdout/stderr
     # Log to file only
@@ -99,7 +99,7 @@ import signal
 import fcntl
 import psutil
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 # Get the user home directory and create logs directory there
 home_dir = os.path.expanduser("~")
@@ -1828,7 +1828,265 @@ async def get_stock_list(market: str) -> Dict[str, Any]:
     ret, data = quote_ctx.get_stock_list(market)
     return data.to_dict() if ret == RET_OK else {'error': data}
 
+# ---------------------------------------------------------------------------
+# Sector / Plate Tools
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def get_plate_list(market: str, plate_class: str = "ALL") -> Dict[str, Any]:
+    """Get list of all sectors/plates in a market
+
+    Args:
+        market: Market code, options:
+            - "HK": Hong Kong market
+            - "US": US market
+            - "SH": Shanghai market
+            - "SZ": Shenzhen market
+        plate_class: Plate classification, options:
+            - "ALL": All plates (default)
+            - "INDUSTRY": Industry plates
+            - "CONCEPT": Concept/thematic plates
+            - "REGION": Region plates
+
+    Returns:
+        Dict containing plate list:
+        - plate_list: List of plates, each containing:
+            - code: Plate code (e.g. "HK.BK1001")
+            - plate_name: Plate name
+            - plate_type: Plate type
+            - stock_count: Number of stocks in plate
+    """
+    plate_class_map = {
+        "ALL": Plate.ALL,
+        "INDUSTRY": Plate.INDUSTRY,
+        "CONCEPT": Plate.CONCEPT,
+        "REGION": Plate.REGION,
+    }
+    pc = plate_class_map.get(plate_class.upper(), Plate.ALL)
+    ret, data = quote_ctx.get_plate_list(market, pc)
+    if ret != RET_OK:
+        return {'error': str(data)}
+    if hasattr(data, 'to_dict'):
+        return {'plate_list': data.to_dict('records')}
+    return {'plate_list': data}
+
+
+@mcp.tool()
+async def get_plate_stock(plate_code: str) -> Dict[str, Any]:
+    """Get constituent stocks of a sector/plate
+
+    Args:
+        plate_code: Plate code, e.g. "HK.BK1001", "HK.BK1910"
+            Use get_plate_list to discover available plate codes.
+
+    Returns:
+        Dict containing stock list in the plate:
+        - stock_list: List of stocks, each containing:
+            - code: Stock code
+            - stock_name: Stock name
+            - lot_size: Lot size
+            - stock_type: Stock type
+    """
+    ret, data = quote_ctx.get_plate_stock(plate_code)
+    if ret != RET_OK:
+        return {'error': str(data)}
+    if hasattr(data, 'to_dict'):
+        return {'stock_list': data.to_dict('records')}
+    return {'stock_list': data}
+
+
+@mcp.tool()
+async def get_owner_plate(symbols: List[str], plate_class: str = "ALL") -> Dict[str, Any]:
+    """Get the sectors/plates that stocks belong to
+
+    Args:
+        symbols: List of stock codes, e.g. ["HK.00700", "HK.09988"]
+        plate_class: Plate classification, options:
+            - "ALL": All plates (default)
+            - "INDUSTRY": Industry plates only
+            - "CONCEPT": Concept plates only
+            - "REGION": Region plates only
+
+    Returns:
+        Dict containing plate membership for each stock:
+        - owner_plate_list: List of entries, each containing:
+            - code: Stock code
+            - plate_code: Plate code
+            - plate_name: Plate name
+            - plate_type: Plate type (INDUSTRY/CONCEPT/REGION)
+    """
+    plate_class_map = {
+        "ALL": Plate.ALL,
+        "INDUSTRY": Plate.INDUSTRY,
+        "CONCEPT": Plate.CONCEPT,
+        "REGION": Plate.REGION,
+    }
+    pc = plate_class_map.get(plate_class.upper(), Plate.ALL)
+    ret, data = quote_ctx.get_owner_plate(symbols, pc)
+    if ret != RET_OK:
+        return {'error': str(data)}
+    if hasattr(data, 'to_dict'):
+        return {'owner_plate_list': data.to_dict('records')}
+    return {'owner_plate_list': data}
+
+
+# ---------------------------------------------------------------------------
+# Capital Flow Tools
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def get_capital_flow(symbol: str) -> Dict[str, Any]:
+    """Get capital flow data for a stock — shows main force vs retail investor behavior
+
+    This is essential for understanding smart money movement and market sentiment.
+
+    Args:
+        symbol: Stock code, e.g. "HK.00700", "US.AAPL"
+            Format: {market}.{code}
+
+    Returns:
+        Dict containing capital flow data including:
+        - capital_flow_list: List of flow entries with:
+            - in_flow: Total inflow amount
+            - main_in_flow: Main force (institutional) inflow
+            - main_out_flow: Main force outflow
+            - retail_in_flow: Retail investor inflow
+            - retail_out_flow: Retail investor outflow
+            - super_in_flow: Super large order inflow
+            - super_out_flow: Super large order outflow
+            - big_in_flow: Large order inflow
+            - big_out_flow: Large order outflow
+            - mid_in_flow: Medium order inflow
+            - mid_out_flow: Medium order outflow
+            - small_in_flow: Small order inflow
+            - small_out_flow: Small order outflow
+            - update_time: Data update time
+
+    Note:
+        - Main force flow indicates institutional investor behavior
+        - Divergence between main force and retail often signals trend changes
+        - Large persistent main force inflow is typically bullish
+    """
+    ret, data = quote_ctx.get_capital_flow(symbol)
+    if ret != RET_OK:
+        return {'error': str(data)}
+    if hasattr(data, 'to_dict'):
+        return {'capital_flow_list': data.to_dict('records')}
+    return {'capital_flow_list': data}
+
+
+@mcp.tool()
+async def get_capital_distribution(symbol: str) -> Dict[str, Any]:
+    """Get capital distribution by order size for a stock
+
+    Shows how capital is distributed across different order sizes,
+    useful for detecting institutional accumulation or distribution.
+
+    Args:
+        symbol: Stock code, e.g. "HK.00700", "US.AAPL"
+            Format: {market}.{code}
+
+    Returns:
+        Dict containing capital distribution data including:
+        - capital_distribution_list: List containing:
+            - capital_super: Super large order capital (typically institutional)
+            - capital_big: Large order capital
+            - capital_mid: Medium order capital
+            - capital_small: Small order capital (typically retail)
+            - update_time: Data update time
+    """
+    ret, data = quote_ctx.get_capital_distribution(symbol)
+    if ret != RET_OK:
+        return {'error': str(data)}
+    if hasattr(data, 'to_dict'):
+        return {'capital_distribution_list': data.to_dict('records')}
+    return {'capital_distribution_list': data}
+
+
+# ---------------------------------------------------------------------------
+# Technical Analysis Tool (composite — uses analysis.py)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def technical_analysis(symbol: str, period: str = "K_DAY", count: int = 120) -> Dict[str, Any]:
+    """Perform comprehensive technical analysis on a stock or index
+
+    Internally fetches K-line data and computes all major technical indicators:
+    MA (5/10/20/60), RSI(14), MACD(12,26,9), Bollinger Bands(20,2),
+    KDJ(9,3,3), Volume analysis, Pivot support/resistance levels,
+    and a composite sentiment score.
+
+    This tool returns pre-computed analysis results with Chinese signal
+    interpretations — the AI should use these to form investment opinions
+    rather than attempting to calculate indicators manually.
+
+    Args:
+        symbol: Stock code or index code, e.g. "HK.00700", "HK.800000", "US.SPY"
+            Format: {market}.{code}
+        period: K-line period for analysis, options:
+            - "K_DAY": Daily (default, recommended for most analysis)
+            - "K_WEEK": Weekly (for medium-term trend)
+            - "K_60M": 60-minute (for short-term/intraday)
+        count: Number of K-line periods to fetch (default: 120)
+            More data gives more reliable indicator readings.
+            Minimum 30 periods required.
+
+    Returns:
+        Dict containing comprehensive technical analysis:
+        - symbol: Stock code analyzed
+        - period: K-line period used
+        - data_points: Number of data points analyzed
+        - date_range: Date range of the analysis
+        - price: Current price info (current, change, change_pct, OHLCV)
+        - moving_averages: MA5/10/20/60 values + trend signals
+        - rsi: RSI(14) value + overbought/oversold signal
+        - macd: MACD line, signal line, histogram + golden/death cross signals
+        - bollinger_bands: Upper/middle/lower bands + bandwidth + position signal
+        - kdj: K/D/J values + signals
+        - volume: Volume ratio, trend, interpretation
+        - support_resistance: Pivot point S1/S2/S3 and R1/R2/R3 levels
+        - sentiment: Composite score (-100 to +100) + interpretation
+
+    Note:
+        - Consumes historical K-line API quota (30 stocks per 30 days)
+        - For indices (e.g. HK.800000), some fields may differ
+        - Sentiment score combines all indicators into a single -100 to +100 reading
+    """
+    from futu_stock_mcp_server.analysis import compute_technical_summary
+
+    end_date = datetime.now().strftime('%Y-%m-%d')
+    if period == "K_WEEK":
+        start_date = (datetime.now() - timedelta(weeks=count * 2)).strftime('%Y-%m-%d')
+    elif period in ("K_60M", "K_30M", "K_15M"):
+        start_date = (datetime.now() - timedelta(days=count)).strftime('%Y-%m-%d')
+    else:
+        start_date = (datetime.now() - timedelta(days=int(count * 1.8))).strftime('%Y-%m-%d')
+
+    ret, data, _ = quote_ctx.request_history_kline(
+        code=symbol, start=start_date, end=end_date,
+        ktype=period, max_count=count,
+    )
+
+    if ret != RET_OK:
+        return {'error': f'Failed to get K-line data: {data}'}
+
+    kline_data = data.to_dict('records') if hasattr(data, 'to_dict') else data
+    if not kline_data or len(kline_data) < 30:
+        return {'error': f'Insufficient K-line data: got {len(kline_data) if kline_data else 0} periods, need at least 30'}
+
+    summary = compute_technical_summary(kline_data)
+    summary['symbol'] = symbol
+    summary['period'] = period
+    summary['data_points'] = len(kline_data)
+    summary['date_range'] = f"{kline_data[0].get('time_key', 'N/A')} to {kline_data[-1].get('time_key', 'N/A')}"
+
+    return summary
+
+
+# ---------------------------------------------------------------------------
 # Prompts
+# ---------------------------------------------------------------------------
+
 @mcp.prompt()
 async def market_analysis(symbol: str) -> str:
     """Create a market analysis prompt"""
@@ -1838,6 +2096,189 @@ async def market_analysis(symbol: str) -> str:
 async def option_strategy(symbol: str, expiry: str) -> str:
     """Create an option strategy analysis prompt"""
     return f"Please analyze option strategies for {symbol} expiring on {expiry}"
+
+
+@mcp.prompt()
+async def morning_briefing(market: str = "HK") -> str:
+    """Generate a comprehensive pre-market morning briefing
+
+    This prompt guides the AI through a systematic pre-market analysis workflow,
+    producing a professional morning briefing that helps investors understand
+    market sentiment, sector dynamics, capital flows, and key technical levels.
+
+    Args:
+        market: Primary market to analyze. Options: "HK", "US", "SH"
+    """
+    market_configs = {
+        "HK": {
+            "name": "港股",
+            "indices": "HK.800000 (恒生指数)",
+            "ref_indices": "US.SPY (标普500 ETF), US.QQQ (纳斯达克100 ETF)",
+            "bellwethers": "HK.00700 (腾讯), HK.09988 (阿里巴巴), HK.03690 (美团), HK.09888 (百度), HK.01810 (小米)",
+            "plate_market": "HK",
+        },
+        "US": {
+            "name": "美股",
+            "indices": "US.SPY (标普500), US.QQQ (纳斯达克100), US.DIA (道琼斯)",
+            "ref_indices": "HK.800000 (恒生指数)",
+            "bellwethers": "US.AAPL (苹果), US.MSFT (微软), US.NVDA (英伟达), US.GOOGL (谷歌), US.AMZN (亚马逊)",
+            "plate_market": "US",
+        },
+        "SH": {
+            "name": "A股",
+            "indices": "SH.000001 (上证指数)",
+            "ref_indices": "SZ.399001 (深证成指), SZ.399006 (创业板指), HK.800000 (恒生指数)",
+            "bellwethers": "SH.600519 (贵州茅台), SH.601318 (中国平安), SZ.000858 (五粮液), SZ.300750 (宁德时代)",
+            "plate_market": "SH",
+        },
+    }
+
+    cfg = market_configs.get(market.upper(), market_configs["HK"])
+
+    return f"""你是一位资深的投资策略分析师。现在请生成一份专业的{cfg['name']}盘前晨报。
+请严格按照以下步骤，依次调用工具获取数据，然后基于数据进行深度分析。
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ 第一步：全球市场脉搏
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+调用 get_stock_quote 获取以下标的的最新报价：
+- 主指数: {cfg['indices']}
+- 参考指数: {cfg['ref_indices']}
+
+分析要点：
+- 各市场涨跌幅和收盘位置
+- 隔夜外围市场对{cfg['name']}的指引意义
+- 是否存在跨市场联动或背离信号
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ 第二步：技术面核心分析
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+对主要指数和代表性个股调用 technical_analysis 工具：
+- 指数: {cfg['indices']}
+- 风向标个股(选2-3只): {cfg['bellwethers']}
+
+重点关注：
+- 趋势方向（均线排列：多头/空头/交织）
+- 动能状态（MACD柱状图方向，是否出现金叉/死叉）
+- 超买超卖（RSI是否进入极端区域）
+- 波动状态（布林带带宽是收窄还是扩张）
+- 关键支撑位和阻力位
+- 综合情绪评分（-100到+100）
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ 第三步：板块轮动观察
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+调用 get_plate_list(market="{cfg['plate_market']}", plate_class="INDUSTRY")
+获取行业板块列表。
+
+分析要点：
+- 识别当前市场热点板块（资金集中的方向）
+- 识别冷门/回避板块
+- 是否出现板块轮动的迹象（上期强势板块是否转弱？）
+- 行业板块的周期位置判断
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ 第四步：资金流向感知
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+对风向标个股调用 get_capital_flow：
+{cfg['bellwethers']}
+
+分析要点：
+- 主力资金（机构）vs 散户资金的方向是否一致？
+- 是否出现主力持续流入/流出的趋势？
+- 超大单和大单的方向（代表机构态度）
+- 资金面是否支持当前的价格趋势？
+
+同时调用 get_capital_distribution 观察资金分布结构：
+- 各级别订单的资金占比
+- 机构资金是在吸筹还是派发？
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ 第五步：热门异动扫描
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+调用 get_stock_filter 筛选异动个股（可选）：
+- 量比显著放大的个股
+- 涨幅/跌幅居前的个股
+- 关注异动背后可能的原因
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ 第六步：生成晨报
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+综合以上所有分析数据，请生成以下结构的晨报：
+
+# {cfg['name']}盘前晨报 | [今日日期]
+
+## 一句话看市场
+> [用一句精炼的话概括市场当前的核心状态，
+> 例如："恒指在20日均线处获得支撑反弹，但缩量格局未改，
+> 短线或延续区间震荡，关注能否放量突破上方阻力"]
+
+## 全球市场回顾
+| 市场 | 最新点位/价格 | 涨跌幅 | 要点 |
+|------|-------------|--------|------|
+| ... | ... | ... | ... |
+
+[简要分析跨市场联动关系]
+
+## 情绪温度计
+- **综合情绪评分**: XX / 100 [基于 technical_analysis 的 sentiment.score]
+- **趋势方向**: [看多/中性/看空] — [原因]
+- **波动状态**: [低波/正常/高波] — [基于布林带带宽]
+- **量能状态**: [缩量/正常/放量] — [基于量比]
+- **动能方向**: [增强/减弱/转折] — [基于MACD柱状图]
+
+## 技术面要点
+- **关键阻力位**: [价位] — [来源说明]
+- **关键支撑位**: [价位] — [来源说明]
+- **均线系统**: [多头/空头/交织排列]
+- **RSI**: [数值] — [超买/超卖/中性]
+- **MACD**: [金叉/死叉/柱状图方向]
+- **KDJ**: [信号描述]
+
+## 板块观察
+### 强势方向
+[列出2-3个强势板块及逻辑]
+
+### 弱势回避
+[列出2-3个弱势板块及原因]
+
+### 轮动信号
+[板块轮动判断]
+
+## 资金动向
+### 主力资金
+[机构资金整体流向分析]
+
+### 资金分歧
+[主力与散户是否存在分歧？分歧意味着什么？]
+
+## 今日策略建议
+- **市场判断**: [对今日市场的整体预期，不要模棱两可]
+- **操作风格**: [激进/稳健/防守]
+- **关注方向**: [具体的板块或个股方向]
+- **风险提示**: [今日需要特别警惕的风险]
+
+---
+*注：以上分析基于技术面和资金面数据，不构成投资建议。
+市场有风险，投资需谨慎。*
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ 分析原则（务必遵守）
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. 所有结论必须基于数据，引用具体数值
+2. 不做含糊表述——如果看多就说看多，看空就说看空，给出理由
+3. 技术指标出现矛盾时，明确指出分歧并分析哪个信号更可靠
+4. 风险提示不可省略，要具体而非泛泛而谈
+5. 语言要专业简练，像Bloomberg晨报一样有信息密度
+6. 不要用"可能""也许""大概"等模糊词，用"偏向""倾向""大概率"等分析性表述
+"""
 
 @mcp.tool()
 async def get_stock_filter(base_filters: List[Dict[str, Any]] = None, 
