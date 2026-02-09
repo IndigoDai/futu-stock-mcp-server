@@ -80,12 +80,22 @@ from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 from typing import Dict, Any, List, Optional
 try:
-    from futu import OpenQuoteContext, OpenSecTradeContext, TrdMarket, SecurityFirm, RET_OK, Plate
+    from futu import OpenQuoteContext, OpenSecTradeContext, TrdMarket, SecurityFirm, RET_OK
 except ImportError as e:
     # In MCP mode, we should avoid printing to stdout/stderr
     # Log to file only
     logger.error(f"Failed to import futu: {e}")
     sys.exit(1)
+
+try:
+    from futu import Plate
+except ImportError:
+    # Fallback for older futu-api versions without Plate enum
+    class Plate:  # type: ignore[no-redef]
+        ALL = "ALL"
+        INDUSTRY = "INDUSTRY"
+        CONCEPT = "CONCEPT"
+        REGION = "REGION"
 import json
 import asyncio
 from loguru import logger
@@ -1967,7 +1977,7 @@ async def get_capital_flow(symbol: str) -> Dict[str, Any]:
         - Divergence between main force and retail often signals trend changes
         - Large persistent main force inflow is typically bullish
     """
-    ret, data = quote_ctx.get_capital_flow(symbol)
+    ret, data = quote_ctx.get_capital_flow([symbol])
     if ret != RET_OK:
         return {'error': str(data)}
     if hasattr(data, 'to_dict'):
@@ -1995,7 +2005,7 @@ async def get_capital_distribution(symbol: str) -> Dict[str, Any]:
             - capital_small: Small order capital (typically retail)
             - update_time: Data update time
     """
-    ret, data = quote_ctx.get_capital_distribution(symbol)
+    ret, data = quote_ctx.get_capital_distribution([symbol])
     if ret != RET_OK:
         return {'error': str(data)}
     if hasattr(data, 'to_dict'):
